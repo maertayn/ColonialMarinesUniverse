@@ -5,6 +5,8 @@ and gameplay jobs in one run. `Required Checks` collects test evidence and waits
 for the complete result; there is no separate `Testcases Complete` job.
 Every gameplay check links directly to its own steps and logs. New PR
 revisions cancel the previous revision's run.
+<!-- CMU14: retain a verdict for every master push. -->
+Master pushes do not cancel each other.
 
 The [2026-11-06 test audit](CI-test-audit-2026-11-06.md) records the removal
 criteria and decisions for every original shard.
@@ -83,9 +85,11 @@ The final job verifies every expected group's outcome and executed count, and
 rejects missing plans or missing/invalid observations. It emits the detailed
 test-results report only on failure. Compact successful and failed observations
 are saved so later revisions can prioritize failures and balance selected work.
-<!-- CMU14: keep partial timing separate from complete observations. -->
+<!-- CMU14: a finished group in a red run is a full measurement, and a red run only raises an estimate. -->
 Incomplete runs can inform priority and supply timings for fixtures absent
-from complete history. An observed timeout raises the group's placement estimate.
+from complete history. A group that finished in an incomplete run was timed in full, so its wall
+time raises the estimate whenever it exceeds the green record's. An observed timeout raises the
+group's placement estimate to at least the lane budget.
 Unmeasured groups can use the execution cap, subject to the time reserved for uploads.
 
 ## Execution and evidence
@@ -104,19 +108,15 @@ root selector is derived from top-level integration test files as before, and
 <!-- CMU14: include linked test sources and route by fixture name. -->
 `tests_unlisted` collects eligible fixtures from both compiled integration
 source trees whose declared names fall outside the named selectors.
-The planner uses previous durations to target 20 minutes per lane. It starts with at
-least six lanes when there are enough groups. At most 14 run at once. Overflow lanes wait.
-<!-- CMU14: split using current fixture membership. -->
-A group longer than the target is split at fixture boundaries using timings
-for fixtures still present in the current sources. The final group keeps tests
-without timing history.
-<!-- CMU14: a lane absorbs up to the budget plus its five-minute margin before opening another -->
-If no existing lane can fit another group within the target plus its margin, the planner adds a
-lane. Groups still estimated above the hard execution cap are flagged in the plan.
-Greedy placement balances estimated lane time, then each lane runs previously
-failing groups first, recursively affected groups next, and the remaining
-groups in descending duration. Each lane runs its groups in separate processes
-and downloads the build once. The cap is per CI run, not a global runner reservation.
+<!-- CMU14: give each group an independent job so an estimate cannot cut its siblings. -->
+Each selected gameplay group has its own job, build download, and observation.
+The planner splits groups estimated over 25 minutes at fixture boundaries,
+targeting 20 minutes per piece using timings for fixtures still present.
+The final piece keeps tests without timing history. Groups still estimated
+above the hard execution cap are flagged in the plan. The matrix lists
+previously failing groups first, then recursively affected groups, then
+the rest. Within each rank it lists longer groups first. GitHub owns actual
+start order.
 
 Chemistry and research use three groups with two NUnit workers each:
 `cmu_chemistry` (29 methods), `cmu_research_contracts` (12 generated-reagent and
@@ -144,17 +144,33 @@ skip that report and the detailed test-results artifact upload.
 
 A nonzero exit, missing/malformed TRX, zero executed tests, failed cases, or
 an aborted run fails the job. Previous TRX evidence is removed before execution.
-Unit execution has a 12-minute wall limit. Gameplay priority and remaining
-<!-- CMU14: retain the measured passing-lane drift allowance -->
-passes share a budget based on recorded time plus 36% or five minutes, whichever
-is greater. Each lane is cut at 30 minutes of execution or earlier if setup
-has used the time reserved for uploads. A lane has a
-<!-- CMU14: 36-minute lane cap, fourteen lanes at once -->
-36-minute job cap, including setup and uploads,
-and up to 14 lanes run at once. With 20 concurrent runner slots, the lanes,
-Unit Tests and Asset Validation can occupy 16 slots in one run. Other runs share
-that capacity. Existing
-per-test hang timeouts remain in effect. DLL-mode execution passes VSTest's
+<!-- CMU14: preserve the execution cap and time for diagnostic uploads. -->
+Unit execution has a 12-minute wall limit. Each gameplay group's priority and
+remaining passes share a 30-minute execution budget. If setup leaves less than
+30 minutes before the minute-33 deadline, the job fails before launching any tests
+and can use its one retry on a fresh runner. The 36-minute job cap still leaves
+time for kill grace and uploads. Per-test hang timeouts remain in effect.
+
+<!-- CMU14: reserve standard runner capacity and support an any-free-slot gameplay pool. -->
+With standard runners, CI runs share 14 single-job gameplay queues. Jobs stay
+in their assigned queue, with the starting slot rotated by run number. This
+leaves six of the 20 standard slots outside the gameplay queues. Build, YAML,
+guards, and other jobs keep using standard runners.
+
+For shared admission to any free gameplay slot, an organization owner can
+create one GitHub-hosted Ubuntu larger runner pool named `cmu-gameplay-14` with
+maximum concurrency **14** and allow this public repository to use it, including
+fork PRs. Set the repository Actions variable `CMU_GAMEPLAY_RUNNER` to
+`cmu-gameplay-14`. Other values keep standard runner admission.
+Larger runners require Team or Enterprise Cloud and incur per-minute charges.
+The pool enforces the cap across runs and admits ready jobs as slots free up.
+GitHub does not promise strict arrival order. Use a dedicated hosted pool
+with Ubuntu tooling compatible with the gameplay setup. Let active runs
+drain before enabling the variable or clearing it to return to standard
+runners, since the two modes have separate caps. Earlier workflow revisions
+must also drain before measuring the fleet cap.
+
+DLL-mode execution passes VSTest's
 <!-- CMU14: keep a minidump and the pool gravestones so a hang names its blocking call -->
 `HangDumpType=mini` directly: the SDK's separate dump-type flag can be lost when
 forwarding to VSTest, producing a full memory dump and exhausting runner disk.
@@ -164,15 +180,22 @@ Linux cancellation/timeout terminates
 the test process group. Logs and TRX results are uploaded on failure or cancellation;
 a runner disappearing entirely can still prevent uploads.
 
-Runner shutdowns and artifact upload outages without test failures qualify for
-one automatic retry. Test timeouts require investigation. Successful jobs are
-retained when failed jobs are rerun.
+<!-- CMU14: a newer master push does not supersede an older push's infrastructure retry. -->
+Runner shutdowns, artifact upload outages after passing gameplay, and setup
+overruns before gameplay starts qualify for one automatic retry, including for
+older master pushes. Superseded PRs, test failures, hangs, and execution timeouts
+are ineligible. Successful jobs are retained when failed jobs are rerun.
 
 <!-- CMU14: distinguish queue time from execution time. -->
 `Tools/ci_queue_status.sh` shows recent runs, direct job links, separate
-queue and execution times, and time to the most recent green verdict. Queue time includes waits imposed by the matrix
-parallelism cap. The dispatcher, shard-wave workflow, and sentinel are replaced by
-native workflow dependencies. The cleanup workflow still cancels closed or
+queue and execution times, and time to the most recent green verdict.
+<!-- CMU14: matrix parallelism and shared shard queues both contribute to wait time. -->
+Queue time includes waits imposed by the matrix cap and gameplay admission.
+For overlapping runs, compare Build and YAML waits separately from gameplay
+waits and elapsed time to Required Checks. For pool rollout, confirm at most
+14 simultaneous gameplay jobs, that ready jobs take freed capacity across
+runs, and that close master pushes both get verdicts.
+Native workflow dependencies replace the dispatcher, shard-wave workflow, and sentinel. The cleanup workflow still cancels closed or
 draft PR runs and helper workflows.
 
 ## Verification and maintenance
@@ -180,8 +203,10 @@ draft PR runs and helper workflows.
 <!-- CMU14: guards run alongside the build -->
 Run `python3 -m unittest discover -s Tools/_CMU14 -p 'test_*.py'` for the planner
 and runner regression checks. These exercise real child processes, timeout,
-stale/empty/aborted evidence, progress, and conservative selection. Source Guards
-runs them alongside the content build. Validate workflow edits with actionlint.
+stale/empty/aborted evidence, progress, and conservative selection. The retry
+regression executes the workflow script in Node.js with mocked GitHub responses.
+Source Guards runs these checks alongside the content build. Validate workflow
+edits with actionlint.
 
 `build-test-debug.yml` defines additional bulk entity lifecycle, localization-reference
 and antag takeover tests. Fixed map power budgets
@@ -202,9 +227,9 @@ The focused Python checks include:
 | --- | --- |
 | Changes since last green, including failed revisions | `test_baseline_includes_intermediate_failed_revision_and_deletions` |
 | Recursive types, events, prototype parents and cycles | `test_dependency_closure_follows_types_events_and_prototype_parents_through_cycles` |
-| Balanced scheduling without losing groups | `test_balancing_keeps_every_group_once_and_prioritizes_previous_failures` |
-<!-- CMU14: new planner regression rows -->
-| Lane count follows estimated time and can span multiple waves | `test_balancing_widens_by_estimated_time_even_when_lanes_require_multiple_waves` |
+<!-- CMU14: independent jobs preserve coverage when estimates are stale. -->
+| Stale estimates cannot cut a sibling's execution budget | `test_stale_estimates_do_not_cut_a_group_to_reserve_time_for_another` |
+| Older master pushes can retry infrastructure failures | `test_retry_keeps_older_master_pushes_without_retrying_test_failures` |
 | Long groups split by recorded time; unrecorded tests keep running | `test_long_groups_split_by_recorded_time_and_keep_unrecorded_tests` |
 | Unlisted fixtures include linked sources and partially covered namespaces | `test_unlisted_fixtures_include_linked_sources_and_partially_claimed_namespaces` |
 | Historical splits drop removed fixtures and keep partial timings | `test_historical_split_drops_removed_fixtures_and_uses_partial_timings` |

@@ -212,7 +212,6 @@ def run_tests(args):
         while True:
             now = time.monotonic()
             if now - start >= args.timeout:
-                print(f"{args.name}: wall-clock timeout after {args.timeout:g}s", flush=True)
                 status = 124
                 break
             if now >= next_heartbeat:
@@ -258,6 +257,8 @@ def run_tests(args):
     except KeyboardInterrupt:
         status = 130
     finally:
+        if status == 124:
+            print(f"{args.name}: wall-clock timeout after {args.timeout:g}s", flush=True)
         stop_process(process)
         # Drain after termination so a full queue cannot strand the log writer. A process that
         # outlives the kill, stuck in uninterruptible sleep or outside the process group, keeps the

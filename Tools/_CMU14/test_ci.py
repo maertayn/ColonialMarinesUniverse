@@ -160,6 +160,13 @@ class CiTests(unittest.TestCase):
         self.assertIn("wall-clock timeout", process.stdout)
         self.assertIn("Result: failed", summary)
 
+    def test_runner_reports_timeout_after_the_process_closes_its_output(self):
+        code = "import os, time; os.close(1); os.close(2); time.sleep(30)"
+        process, summary, _ = self.execute(code, timeout=1)
+        self.assertEqual(process.returncode, 124)
+        self.assertIn("wall-clock timeout", process.stdout)
+        self.assertIn("Result: failed", summary)
+
     @unittest.skipUnless(os.name == "posix", "Linux process-group behavior runs in CI")
     def test_timeout_kills_descendants_that_hold_the_log_pipe_open(self):
         child = "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(30)"

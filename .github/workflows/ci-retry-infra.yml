@@ -56,15 +56,18 @@ jobs:
               [pr] = matches;
             }
 
-            const { data: recent } = await github.rest.actions.listWorkflowRuns({
-              ...repo, workflow_id: run.workflow_id,
-              branch: run.head_branch, event: run.event, per_page: 100,
-            });
-            if (recent.workflow_runs.some(other => other.id > run.id &&
-                other.head_repository?.id === run.head_repository?.id &&
-                (!pr || !other.pull_requests?.length || other.pull_requests.some(match => match.number === pr.number)))) {
-              core.info('A newer CI run has superseded this run.');
-              return;
+            // CMU14: each master push keeps its own verdict, including its infrastructure retry.
+            if (run.event !== 'push' || run.head_branch !== 'master') {
+              const { data: recent } = await github.rest.actions.listWorkflowRuns({
+                ...repo, workflow_id: run.workflow_id,
+                branch: run.head_branch, event: run.event, per_page: 100,
+              });
+              if (recent.workflow_runs.some(other => other.id > run.id &&
+                  other.head_repository?.id === run.head_repository?.id &&
+                  (!pr || !other.pull_requests?.length || other.pull_requests.some(match => match.number === pr.number)))) {
+                core.info('A newer CI run has superseded this run.');
+                return;
+              }
             }
 
             const jobs = await github.paginate(github.rest.actions.listJobsForWorkflowRunAttempt, {
@@ -99,9 +102,13 @@ jobs:
               const gameplayPassed = job.steps?.some(step =>
                 step.name === 'Run gameplay groups' && step.conclusion === 'success');
               const artifactOutage = gameplayPassed && /Z\s+##\[error\]Failed to (?:Create|Finalize)Artifact: /m.test(log);
+              // CMU14: a slow setup can use the one retry if no tests started.
+              const setupOverrun = job.steps?.some(step =>
+                step.name === 'Run gameplay groups' && step.conclusion === 'failure') &&
+                /Z\s+##\[error\]Gameplay setup overran before tests started\./m.test(log);
               // CMU14: test timeouts are actionable failures, never infrastructure retries.
-              const testFailure = /Z\s+(?:\|\s*)?Failed .+ \[|Failed:\s*[1-9]|wall-clock timeout|execution budget exhausted|exceeded.*(?:timeout|time limit)/i;
-              if (!(shutdown.test(log) || artifactOutage) || testFailure.test(log)) {
+              const testFailure = /Z\s+(?:\|\s*)?Failed .+ \[|Failed:\s*[1-9]|console log, [1-9]\d* failed|wall-clock timeout|Test host hang:|execution budget exhausted|exceeded.*(?:timeout|time limit)/i;
+              if (!(shutdown.test(log) || artifactOutage || setupOverrun) || testFailure.test(log)) {
                 core.info('A test failed or no infrastructure failure signature was found.');
                 return;
               }

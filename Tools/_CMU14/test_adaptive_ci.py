@@ -9,12 +9,13 @@ import re
 import subprocess
 import tempfile
 from types import SimpleNamespace
+from textwrap import dedent
 import unittest
 from unittest.mock import patch
 from ci_selection import may_select, select_shards
 
-from adaptive_ci import (ACCOUNT_SLOTS, FREE_SLOTS, LANE_BUDGET, LANE_DRIFT, LANE_LIMIT, LANE_WIGGLE, MAX_LANES, POLICY, artifact_fingerprint, balance, baseline_changes, collect, dependency_priority, plan_run,
-                         execute_group, fingerprint, group_seconds, history_inputs, lane_cut, priority_fixtures, reusable, save_json,
+from adaptive_ci import (ACCOUNT_SLOTS, FREE_SLOTS, LANE_BUDGET, LANE_LIMIT, MAX_LANES, POLICY, artifact_fingerprint, baseline_changes, collect, dependency_priority, plan_run,
+                         execute, execute_group, fingerprint, group_seconds, history_inputs, priority_fixtures, reusable, save_json,
                          split_heavy)
 
 
@@ -36,7 +37,7 @@ class AdaptiveCiTests(unittest.TestCase):
                                        dict(name="medical", filter="FullyQualifiedName~CMU14.Medical.")])
                     plan = json.loads((Path(directory) / "plan.json").read_text())
                     self.assertEqual([s["name"] for s in plan["shards"]], expected)
-                    self.assertEqual([g for lane in plan["lanes"] for g in lane["shards"]], expected)
+                    self.assertEqual([lane["name"] for lane in result["matrix"]["lane"]], expected)
                     self.assertEqual(result["gameplay"], bool(expected))
                     self.assertEqual(plan["selected"]["gameplay"], bool(expected))
                     self.assertEqual(result["unit"], path == unit)
@@ -99,7 +100,7 @@ class AdaptiveCiTests(unittest.TestCase):
                                    dict(name="round", filter="FullyQualifiedName~Content.IntegrationTests.Tests.GameRules.")])
                 plan = json.loads((Path(directory) / "plan.json").read_text())
                 self.assertEqual({s["name"] for s in plan["shards"]}, groups)
-                self.assertEqual({g for lane in plan["lanes"] for g in lane["shards"]}, groups)
+                self.assertEqual({lane["name"] for lane in result["matrix"]["lane"]}, groups)
                 self.assertEqual(result["gameplay"], bool(groups))
                 if expected:
                     nightly = next(s for s in plan["shards"] if s["name"] == "nightly_affected")
@@ -185,39 +186,6 @@ class AdaptiveCiTests(unittest.TestCase):
         }
         self.assertEqual(dependency_priority(files, [path]), ["Tests.CrateTest"])
 
-    def test_balancing_keeps_every_group_once_and_prioritizes_previous_failures(self):
-        shards = [dict(name=f"g{i}", seconds=seconds, rank=0 if i == 3 else 2)
-                  for i, seconds in enumerate((100, 90, 80, 5, 20, 15))]
-        lanes = balance(shards, 2)
-        assigned = [name for lane in lanes for name in lane["shards"]]
-        self.assertCountEqual(assigned, [s["name"] for s in shards])
-        self.assertEqual(lanes[0]["shards"][0], "g3")
-        self.assertLessEqual(max(lane["seconds"] for lane in lanes), 180)
-        self.assertEqual(sum(lane["seconds"] for lane in lanes), 310)
-
-    def test_balancing_stays_inside_the_pool_and_inside_each_lanes_allowance(self):
-        # Thirteen budget-size groups fit the pool in one wave; a fourteenth is a wave, not a
-        # stacked lane whose second group would be cut before it started.
-        heavy = [dict(name=f"g{i}", seconds=1200, rank=2) for i in range(13)]
-        self.assertEqual(len(balance(heavy)), 13)
-        self.assertEqual(max(lane["seconds"] for lane in balance(heavy)), LANE_BUDGET)
-        lanes = balance(heavy + [dict(name="g13", seconds=1200, rank=2)])
-        self.assertEqual(len(lanes), 14)
-        self.assertEqual(max(lane["seconds"] for lane in lanes), LANE_BUDGET)
-        # Thirteen full lanes leave no room for a small group, so it too is a wave rather than a
-        # lane past what its allowance covers.
-        lanes = balance(heavy + [dict(name="wide", seconds=300, rank=2)])
-        self.assertEqual((len(lanes), max(lane["seconds"] for lane in lanes)), (14, LANE_BUDGET))
-        # Past the pool the ceiling holds: fourteen full lanes and one more group is a wave of one.
-        lanes = balance(heavy + [dict(name="g13", seconds=1200, rank=2), dict(name="g14", seconds=1200, rank=2)])
-        self.assertEqual((len(lanes), max(lane["seconds"] for lane in lanes)), (15, LANE_BUDGET))
-        self.assertCountEqual([g for lane in lanes for g in lane["shards"]], [s["name"] for s in heavy] + ["g13", "g14"])
-        self.assertEqual(len(balance(heavy[:8])), 8)
-        self.assertEqual(len(balance(heavy[:3])), 3)
-        self.assertEqual(len(balance([dict(name=f"g{i}", seconds=100, rank=2) for i in range(8)])), 6)
-        self.assertEqual(len(balance(heavy[:3])), 3)
-        self.assertEqual(len(balance([dict(name=f"g{i}", seconds=100, rank=2) for i in range(8)])), 6)
-
     def test_partial_history_prioritizes_failures_without_replacing_split_timings(self):
         histories = {
             "baseline": {"source_sha": "a" * 40, "complete": True, "records": {
@@ -240,7 +208,7 @@ class AdaptiveCiTests(unittest.TestCase):
             self.assertEqual(shard["priority"], ["Feature.Failed"])
             self.assertEqual(shard["rank"], 0)
 
-    def test_split_and_lane_packing_do_not_combine_work_past_the_target(self):
+    def test_split_covers_each_fixture_once(self):
         cases = [dict(fixture=f"Feature.{name}", seconds=seconds)
                  for name, seconds in zip("ABCD", (900, 650, 650, 750))]
         heavy = dict(name="heavy", filter="FullyQualifiedName~Feature.", rank=2,
@@ -248,10 +216,6 @@ class AdaptiveCiTests(unittest.TestCase):
         pieces = split_heavy([heavy], {"heavy": dict(seconds=2950, cases=cases)})
         for case in cases:
             self.assertEqual(sum(may_select(piece["filter"], case["fixture"]) for piece in pieces), 1)
-        lanes = balance(pieces, count=1)
-        self.assertCountEqual([name for lane in lanes for name in lane["shards"]], [p["name"] for p in pieces])
-        # A lane takes work past LANE_BUDGET up to what its cut allowance covers, to spare a wave.
-        self.assertLessEqual(max(lane["seconds"] for lane in lanes), LANE_BUDGET + LANE_WIGGLE)
 
     def test_long_groups_split_by_recorded_time_and_keep_unrecorded_tests(self):
         cases = [dict(fixture=f"Feature.{name}", seconds=seconds) for name, seconds in zip("ABCD", (900, 300, 300, 900))]
@@ -300,21 +264,61 @@ class AdaptiveCiTests(unittest.TestCase):
         # A piece the latest run cut has no measured time, so it takes the whole lane budget.
         pieces = split_heavy([heavy], stable, None, {"heavy": dict(seconds=740, status=124, cases=cases[2:3])})
         self.assertEqual([p["seconds"] for p in pieces], [880, 1200])
-        # A later cut must give the piece more time than the run that already timed out.
+        # A later cut raises the estimate to at least the observed time.
         pieces = split_heavy([heavy], stable, None, {"heavy": dict(seconds=1500, status=124, cases=cases[2:3])})
         parent = next(piece for piece in pieces if piece["name"] == "heavy")
-        self.assertGreater(lane_cut(LANE_LIMIT, parent["seconds"]), 1500)
+        self.assertGreaterEqual(parent["seconds"], 1500)
         # Parts without complete records must not hide a cut parent behind its range estimate.
         pieces = split_heavy([heavy], {"heavy": dict(seconds=2000, cases=cases)}, None,
                              {"heavy": dict(seconds=1500, status=124, cases=cases[2:3])})
         parent = next(piece for piece in pieces if piece["name"] == "heavy")
-        self.assertGreater(lane_cut(LANE_LIMIT, parent["seconds"]), 1500)
+        self.assertGreaterEqual(parent["seconds"], 1500)
 
     def test_recent_group_timeout_raises_placement_estimate(self):
         passed = {"gameplay": {"seconds": 700}, "gameplay_1": {"seconds": 400}}
         latest = {"gameplay": {"seconds": 1450, "status": 124},
                   "gameplay_1": {"seconds": 0, "status": 124}}
         self.assertEqual(group_seconds(passed, "gameplay", latest), 1850)
+
+    def test_finished_group_in_a_red_run_raises_the_green_estimate(self):
+        # Only a green run writes complete history, so while the branch is red the finished groups of
+        # red runs are the only fresh measurements of a growing suite. A red run never lowers an estimate.
+        passed = {"gameplay": {"seconds": 628, "status": 0}}
+        self.assertEqual(group_seconds(passed, "gameplay", {"gameplay": dict(seconds=695, status=0, valid=True)}), 695)
+        self.assertEqual(group_seconds(passed, "gameplay", {"gameplay": dict(seconds=500, status=0, valid=True)}), 628)
+        self.assertEqual(group_seconds(passed, "gameplay", {"gameplay": dict(seconds=900, status=0, valid=False)}), 628)
+        self.assertEqual(group_seconds(passed, "gameplay", {"gameplay": dict(seconds=900, status=1)}), 628)
+        self.assertEqual(group_seconds(passed, "gameplay", {"gameplay": dict(seconds=900, status=143)}), 628)
+        self.assertEqual(group_seconds(passed, "gameplay", {"gameplay": dict(seconds=900)}), 628)
+        cases = [dict(fixture=f"Feature.{name}", seconds=seconds) for name, seconds in zip("ABCD", (900, 300, 300, 900))]
+        heavy = dict(name="heavy", filter="FullyQualifiedName~Feature.", rank=2, seconds=2000, priority=[])
+        stable = {"heavy": dict(seconds=1120, cases=cases[2:]), "heavy_1": dict(seconds=880, cases=cases[:2])}
+        pieces = split_heavy([heavy], stable, None, {"heavy": dict(seconds=1300, status=0, valid=True, cases=cases[2:])})
+        self.assertEqual([p["seconds"] for p in pieces], [880, 1300])
+        for seconds, observed_cases in ((1000, cases[2:]), (1300, cases[:2])):
+            pieces = split_heavy([heavy], stable, None, {
+                "heavy": dict(seconds=seconds, status=0, valid=True, cases=observed_cases)})
+            self.assertEqual([p["seconds"] for p in pieces], [880, 1120])
+        histories = {
+            "baseline": {"source_sha": "a" * 40, "complete": True, "records": {
+                "heavy": {"seconds": 628, "status": 0}, "small": {"seconds": 100, "status": 0}}},
+            "latest": {"complete": False, "records": {
+                "heavy": {"seconds": 695, "status": 0, "valid": True},
+                "small": {"seconds": 60, "status": 0, "valid": True},
+                "failed": {"seconds": 50, "status": 1, "cases": []}}},
+        }
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(os.environ, {"CMU_CI_STATE": directory}), \
+                patch("adaptive_ci.history_inputs", return_value=histories), \
+                patch("adaptive_ci.baseline_changes", return_value=[]), \
+                patch("adaptive_ci.git", return_value="a" * 40):
+            plan_run(dict(build=True, unit=True, gameplay=True, reason=""), None, "push",
+                     [dict(name="heavy", filter="FullyQualifiedName~Feature."),
+                      dict(name="small", filter="FullyQualifiedName~Other."),
+                      dict(name="failed", filter="FullyQualifiedName~Third.")])
+            plan = json.loads((Path(directory) / "plan.json").read_text())
+            self.assertEqual({s["name"]: s["seconds"] for s in plan["shards"]},
+                             {"heavy": 695, "small": 100, "failed": 1200})
 
     def test_a_group_a_lane_can_absorb_is_not_split(self):
         # Staging #776 recorded `cmu` at 1260 s over its two pieces. Split again at that size and the
@@ -346,13 +350,12 @@ class AdaptiveCiTests(unittest.TestCase):
                 file = Path(filename)
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_text(text)
-            plan_run(dict(build=True, unit=False, gameplay=True, reason=""), [path], "pull_request", shards)
+            result = plan_run(dict(build=True, unit=False, gameplay=True, reason=""), [path], "pull_request", shards)
             plan = json.loads(Path("plan.json").read_text())
         unlisted = next(s for s in plan["shards"] if s["name"] == "tests_unlisted")
         self.assertEqual(unlisted["filter"], f"(FullyQualifiedName~{namespace}.B.)" + POLICY)
         self.assertTrue(unlisted["cold"])
-        self.assertEqual(next(lane["shards"] for lane in plan["lanes"] if "tests_unlisted" in lane["shards"]),
-                         ["tests_unlisted"])
+        self.assertIn("tests_unlisted", [lane["name"] for lane in result["matrix"]["lane"]])
 
     def test_historical_split_drops_removed_fixtures_and_uses_partial_timings(self):
         shard = dict(name="heavy", filter="FullyQualifiedName~Feature.", seconds=2800, priority=[], cold=True)
@@ -368,22 +371,105 @@ class AdaptiveCiTests(unittest.TestCase):
         self.assertFalse(pieces[0]["cold"])
         self.assertTrue(pieces[-1]["cold"])
 
+    def test_matrix_rotates_shared_slots_and_queues_overflow(self):
+        shards = [dict(name=f"shard{index}", filter="FullyQualifiedName~Feature.")
+                  for index in range(MAX_LANES + 1)]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(os.environ, {"CMU_CI_STATE": directory, "GITHUB_RUN_NUMBER": "2"}), \
+                patch("adaptive_ci.history_inputs", return_value={}), \
+                patch("adaptive_ci.git", return_value="a" * 40):
+            result = plan_run(dict(build=True, unit=False, gameplay=True, reason=""), None, "push", shards)
+        lanes = result["matrix"]["lane"]
+        self.assertEqual(len({lane["name"] for lane in lanes}), MAX_LANES + 1)
+        self.assertEqual([lane["slot"] for lane in lanes], [*range(1, MAX_LANES), 0, 1])
+
     def test_workflow_runs_every_planned_lane_and_outlasts_its_budget(self):
         lanes = Path(".github/workflows/ci.yml").read_text(encoding="utf-8").split("  integration-tests:", 1)[1]
         lanes = lanes.split("  required-checks:", 1)[0]
         parallel = int(re.search(r"max-parallel:\s*(\d+)", lanes)[1])
         self.assertEqual(parallel, MAX_LANES)
         self.assertLessEqual(parallel + 1 + FREE_SLOTS, ACCOUNT_SLOTS)
+        self.assertIn("vars.CMU_GAMEPLAY_RUNNER == 'cmu-gameplay-14' && 'cmu-gameplay-14' || 'ubuntu-latest'", lanes)
+        self.assertIn("format('ci-gameplay-slot-{0}', matrix.lane.slot)", lanes)
+        self.assertIn("queue: max", lanes)
         self.assertGreater(int(re.search(r"timeout-minutes:\s*(\d+)", lanes)[1]) * 60, LANE_BUDGET)
         self.assertGreater(int(re.search(r"timeout-minutes:\s*(\d+)", lanes)[1]) * 60, LANE_LIMIT)
 
-    def test_lane_cut_allows_drift_or_wiggle_but_never_passes_the_lane(self):
-        self.assertGreaterEqual(lane_cut(LANE_LIMIT, LANE_BUDGET), LANE_BUDGET * LANE_DRIFT)
-        self.assertEqual(lane_cut(LANE_LIMIT, 60), 60 + LANE_WIGGLE)
-        self.assertEqual(lane_cut(LANE_BUDGET, LANE_LIMIT), LANE_BUDGET)
-        self.assertEqual(lane_cut(0, 60), 0)
+    def test_stale_estimates_do_not_cut_a_group_to_reserve_time_for_another(self):
+        shards = [dict(name=name, filter=f"FullyQualifiedName~Feature.{name}.")
+                  for name in ("first", "second")]
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(os.environ, {"CMU_CI_STATE": directory, "CI_LANE_DEADLINE": "1980"}), \
+                patch("adaptive_ci.history_inputs", return_value={"latest": {"complete": True, "records": {
+                    "first": {"status": 0, "seconds": 800}, "second": {"status": 0, "seconds": 700}}}}), \
+                patch("adaptive_ci.git", return_value="a" * 40), \
+                patch("adaptive_ci.time.time", return_value=60), \
+                patch("adaptive_ci.subprocess.check_output", return_value=""), \
+                patch("adaptive_ci.artifact_fingerprint", return_value=""), \
+                patch("adaptive_ci.os.chdir"), \
+                patch("adaptive_ci.execute_group") as run:
+            def complete(settings, _priority, _previous, _key, _output):
+                elapsed = {"first": 1160, "second": 600}[settings["name"]]
+                return 0 if elapsed < settings["timeout"] else 124
 
-    def test_lane_budget_replaces_the_group_timeout_and_phases_share_it(self):
+            run.side_effect = complete
+            result = plan_run(dict(build=True, unit=False, gameplay=True, reason=""), None, "push", shards)
+            plan = json.loads((Path(directory) / "plan.json").read_text())
+            self.assertEqual([shard["seconds"] for shard in plan["shards"]], [800, 700])
+            for lane in result["matrix"]["lane"]:
+                self.assertEqual(execute(SimpleNamespace(state=directory, unit=False, lane=lane["name"])), 0)
+            self.assertEqual([call.args[0]["name"] for call in run.call_args_list], ["first", "second"])
+            run.reset_mock()
+            with patch.dict(os.environ, {"CI_LANE_DEADLINE": str(60 + LANE_LIMIT - 1)}), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(execute(SimpleNamespace(state=directory, unit=False, lane="first")), 1)
+            run.assert_not_called()
+            self.assertIn("Gameplay setup overran before tests started.", output.getvalue())
+
+    def test_retry_keeps_older_master_pushes_without_retrying_test_failures(self):
+        workflow = Path(".github/workflows/ci-retry-infra.yml").read_text(encoding="utf-8")
+        script = dedent(workflow.split("          script: |\n", 1)[1])
+        harness = """
+const assert = require('node:assert/strict');
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const retry = new AsyncFunction('github', 'context', 'core', process.argv[1]);
+async function scenario(event, branch, attempt, lines, expected) {
+  const head = { id: 9, owner: { login: 'author' } };
+  const run = { id: 1, event, head_branch: branch, head_sha: 'old', head_repository: head,
+                status: 'completed', conclusion: 'failure', run_attempt: attempt };
+  let retried = 0;
+  const github = { paginate: (method) => method(), rest: {
+    pulls: { list: () => [{ state: 'open', draft: false, head: { repo: head, sha: 'old' },
+                            base: { ref: 'master' }, number: 2 }] },
+    actions: {
+      getWorkflowRun: () => ({ data: run }),
+      listWorkflowRuns: () => ({ data: { workflow_runs: [{ id: 2, head_repository: head }] } }),
+      listJobsForWorkflowRunAttempt: () => [{ id: 3, name: 'Tests (first)', conclusion: 'failure',
+        steps: [{ name: 'Run gameplay groups', conclusion: 'failure' }] }],
+      downloadJobLogsForWorkflowRun: async () => ({
+        data: lines.map(line => '2026-11-29T00:00:00Z ' + line).join('\\n')
+      }),
+      reRunWorkflowFailedJobs: ({ run_id }) => { assert.equal(run_id, run.id); retried++; }
+    }
+  }};
+  await retry(github, { repo: {}, payload: { workflow_run: run } }, { info() {} });
+  assert.equal(retried, expected);
+}
+(async () => {
+  const shutdown = '##[error]The runner has received a shutdown signal.';
+  const setup = '##[error]Gameplay setup overran before tests started.';
+  await scenario('push', 'master', 1, [shutdown], 1);
+  await scenario('push', 'master', 1, [setup], 1);
+  await scenario('push', 'master', 1, [shutdown, '  Failed Example [1 s]'], 0);
+  await scenario('push', 'master', 1, [shutdown, 'first / full: wall-clock timeout after 1800s'], 0);
+  await scenario('push', 'master', 2, [setup], 0);
+  await scenario('push', 'staging', 1, [shutdown], 0);
+  await scenario('pull_request', 'feature', 1, [shutdown], 0);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""
+        subprocess.run(["node", "-e", harness, script], check=True, timeout=10)
+
+    def test_group_phases_share_the_configured_timeout(self):
         status, calls, _ = self.run_sequence([self.result(), self.result()], budget=100)
         self.assertEqual(status, 0)
         self.assertEqual([call.timeout for call in calls], [100, 90])
@@ -453,11 +539,12 @@ class AdaptiveCiTests(unittest.TestCase):
                 response = responses[len(calls) - 1]
                 save_json(Path(args.log).with_suffix(".json"), response)
                 return response["status"]
-            settings = dict(name="unit", assembly="unit.dll", filter="FullyQualifiedName~Tests.", timeout=720)
+            settings = dict(name="unit", assembly="unit.dll", filter="FullyQualifiedName~Tests.",
+                            timeout=720 if budget is None else budget)
             with patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(Path(directory) / "summary.md")}), \
                     contextlib.redirect_stdout(io.StringIO()):
                 status = execute_group(settings, priority or ["Tests.PreviousFailure"], previous or {}, "exact-key",
-                                       directory, runner, budget=budget)
+                                       directory, runner)
             observed = json.loads((Path(directory) / "unit.json").read_text())
             return status, calls, observed
 
