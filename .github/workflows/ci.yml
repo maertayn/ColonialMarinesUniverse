@@ -15,9 +15,11 @@ permissions:
   pull-requests: read
 
 concurrency:
-  # CMU14: new master pushes and PR revisions cancel obsolete builds and tests together.
-  group: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true && format('ci-pr-{0}', github.event.pull_request.number) || ((github.event_name == 'push' && github.ref == 'refs/heads/master') && format('ci-{0}', github.ref) || format('ci-{0}-{1}', github.ref, github.run_id)) }}
-  cancel-in-progress: ${{ (github.event_name == 'pull_request' && github.event.pull_request.draft != true) || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
+  # CMU14: only PR revisions supersede each other. Every master push needs its own verdict.
+  # group: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true && format('ci-pr-{0}', github.event.pull_request.number) || ((github.event_name == 'push' && github.ref == 'refs/heads/master') && format('ci-{0}', github.ref) || format('ci-{0}-{1}', github.ref, github.run_id)) }}
+  # cancel-in-progress: ${{ (github.event_name == 'pull_request' && github.event.pull_request.draft != true) || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
+  group: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-{0}-{1}', github.ref, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft != true }}
 
 env:
   DOTNET_VERSION: 10.0.x
@@ -472,12 +474,16 @@ jobs:
     name: Tests
     needs: [source-guards, build]
     if: needs.source-guards.outputs.gameplay == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.CMU_GAMEPLAY_RUNNER == 'cmu-gameplay-14' && 'cmu-gameplay-14' || 'ubuntu-latest' }}
     # CMU14: reserve six minutes for setup, the kill grace, and uploads around the gameplay execution cap.
     timeout-minutes: 36
+    # A dedicated runner pool owns admission when configured. Standard runners use one queue per slot.
+    concurrency:
+      group: ${{ vars.CMU_GAMEPLAY_RUNNER == 'cmu-gameplay-14' && format('ci-gameplay-{0}-{1}', github.run_id, matrix.lane.name) || format('ci-gameplay-slot-{0}', matrix.lane.slot) }}
+      queue: max
     strategy:
       fail-fast: false
-      # CMU14: cap this run at MAX_LANES from adaptive_ci.py. Other runs share runner capacity.
+      # CMU14: cap this matrix at MAX_LANES from adaptive_ci.py.
       max-parallel: 14
       matrix: ${{ fromJSON(needs.source-guards.outputs.matrix) }}
     steps:

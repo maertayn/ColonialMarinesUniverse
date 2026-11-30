@@ -27,20 +27,11 @@ RESOURCE_TOKEN = re.compile(r"[A-Za-z_][\w.-]*")
 PART = re.compile(r"^(.+)_\d+$")
 NIGHTLY = ("Content.IntegrationTests.Tests.EntityTest.", ".Localization.", ".GameRules.AntagGhostRoleTest.")
 POLICY = "".join(" & FullyQualifiedName!~" + prefix for prefix in NIGHTLY)
-# ci.yml runs MAX_LANES lanes at once. The plan opens at most that many lanes up to LANE_BUDGET of
-# work each, and a lane takes work past LANE_BUDGET only up to LANE_BUDGET + LANE_WIGGLE, the most
-# its cut allowance covers. Work beyond that opens a lane the pool queues for a second wave: that
-# idles the pool behind one lane, where stacking the lane would cut its later groups for certain.
-# LANE_BUDGET is the planned test time, with the job timeout covering setup and uploads.
+# Split measured long groups near the target, leaving room for runtime drift.
 LANE_BUDGET = 20 * 60
-# A lane may outrun its plan by LANE_WIGGLE or LANE_DRIFT, whichever is later, but never past LANE_LIMIT. The
-# runner cuts a group there and keeps its log and artifacts. The job timeout in ci.yml is only the backstop,
-# because that kill keeps neither.
 LANE_WIGGLE = 5 * 60
-LANE_DRIFT = 1.36
 LANE_LIMIT = 30 * 60
-# Free GitHub-hosted runner slots after this run's jobs, assuming 20 slots and one Unit Tests job.
-# A concurrent run's jobs queue behind this one's either way; this only sets how many of them start early.
+# Reserve five slots plus room for a Unit Tests job outside the shared gameplay queues.
 ACCOUNT_SLOTS = 20
 FREE_SLOTS = 5
 LANE_CEILING = 14
@@ -296,29 +287,6 @@ def runtime_settings(name):
     return workers, hang
 
 
-def balance(shards, count=6):
-    """Balance estimated runtime into at least `count` lanes sized by LANE_BUDGET, then run each lane's highest-priority groups first."""
-    if not shards:
-        return []
-    total = sum(shard["seconds"] for shard in shards)
-    count = min(len(shards), MAX_LANES, max(count, math.ceil(total / LANE_BUDGET)))
-    lanes = [dict(name=f"{i + 1:02}", shards=[], seconds=0) for i in range(count)]
-    for shard in sorted(shards, key=lambda s: (-s["seconds"], s["name"])):
-        lane = min(lanes, key=lambda lane: lane["seconds"])
-        # A lane absorbs work past LANE_BUDGET only up to what its cut allowance still covers group by
-        # group. Past that it opens a lane even if the pool must queue it: a wave costs the pool
-        # some idle time, where a stacked lane costs the second group a certain cut.
-        if lane["shards"] and lane["seconds"] + shard["seconds"] > LANE_BUDGET + LANE_WIGGLE:
-            lane = dict(name=f"{len(lanes) + 1:02}", shards=[], seconds=0)
-            lanes.append(lane)
-        lane["shards"].append(shard)
-        lane["seconds"] += shard["seconds"]
-    for lane in lanes:
-        lane["shards"] = [shard["name"] for shard in sorted(
-            lane["shards"], key=lambda s: (s["rank"], -s["seconds"], s["name"]))]
-    return lanes
-
-
 def priority_fixtures(record, affected, failures=()):
     failed, durations = list(failures), defaultdict(float)
     for case in record.get("cases", []):
@@ -394,19 +362,27 @@ def group_seconds(records, name, partial_records=None):
              and math.isfinite(record["seconds"])}
     for key, record in (partial_records or {}).items():
         if pattern.fullmatch(key):
-            floor = timeout_floor(record)
-            if floor:
-                times[key] = max(times.get(key, 0), floor)
+            measured = max(timeout_floor(record), finished_seconds(record))
+            if measured:
+                times[key] = max(times.get(key, 0), measured)
     return sum(times.values())
 
 
 def timeout_floor(record):
     if not isinstance(record, dict) or record.get("status") != 124:
         return 0
-    elapsed = record.get("seconds")
-    if not isinstance(elapsed, (int, float)) or not math.isfinite(elapsed) or elapsed <= 0:
-        return 0
-    return max(LANE_BUDGET, elapsed)
+    elapsed = wall_seconds(record)
+    return max(LANE_BUDGET, elapsed) if elapsed else 0
+
+
+def wall_seconds(record):
+    seconds = record.get("seconds") if isinstance(record, dict) else None
+    return seconds if isinstance(seconds, (int, float)) and math.isfinite(seconds) and seconds > 0 else 0
+
+
+def finished_seconds(record):
+    """Full group timing from an otherwise incomplete run."""
+    return wall_seconds(record) if isinstance(record, dict) and record.get("valid") is True and record.get("status") == 0 else 0
 
 
 def recorded_seconds(records, name, selection, partial_records=None):
@@ -416,21 +392,25 @@ def recorded_seconds(records, name, selection, partial_records=None):
     to the wrong piece. A record counts while the piece still runs at least half the fixtures
     that run timed; below that it describes another membership. A piece the latest run had to
     cut was misplanned, so its time is a floor, not a measure. Give it at least the lane budget
-    or the elapsed time of the cut run, whichever is longer.
+    or the elapsed time of the cut run, whichever is longer. A piece that finished in a red run
+    counts like a green record's time, and the larger of the two stands.
     """
-    floor = timeout_floor((partial_records or {}).get(name))
-    record = records.get(name)
-    seconds = record.get("seconds") if isinstance(record, dict) else None
-    if not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds <= 0:
-        return floor
-    timed = {case.get("fixture") for case in record.get("cases", []) if isinstance(case, dict)}
-    timed = {fixture for fixture in timed if isinstance(fixture, str) and FIXTURE.fullmatch(fixture)}
-    kept = sum(may_select(selection, fixture) for fixture in timed)
-    return max(floor, seconds if kept * 2 >= len(timed) else 0)
+    def matching_seconds(record):
+        seconds = wall_seconds(record)
+        if not seconds:
+            return 0
+        timed = {case.get("fixture") for case in record.get("cases", []) if isinstance(case, dict)}
+        timed = {fixture for fixture in timed if isinstance(fixture, str) and FIXTURE.fullmatch(fixture)}
+        kept = sum(may_select(selection, fixture) for fixture in timed)
+        return seconds if kept * 2 >= len(timed) else 0
+
+    partial = (partial_records or {}).get(name)
+    return max(timeout_floor(partial), matching_seconds(records.get(name)),
+               matching_seconds(partial) if finished_seconds(partial) else 0)
 
 
 def split_heavy(shards, records, current_fixtures=None, partial_records=None):
-    """Cut a group no lane can absorb into numbered parts by recorded test time.
+    """Split long groups at fixture boundaries using recorded test time.
 
     Selection is already done, so every part of a selected group runs. Parts name
     their fixtures in contiguous name ranges, so the part grows at its end as timings
@@ -647,21 +627,23 @@ def plan_run(selected, paths, event, shards):
         selected["unit"] = needs_unit(sorted(changed), files, impacted, complete_graph)
         if not selected["unit"]:
             notes.append("No unit-test dependencies or matching unit feature: unit shard skipped.")
-    lanes = balance(shards)
+    shards.sort(key=lambda shard: (shard["rank"], -shard["seconds"], shard["name"]))
     unit_record = records.get("unit", {})
     unit_priority = priority_fixtures(unit_record if isinstance(unit_record, dict) else {},
                                      [f for f in impacted if f.startswith(("Content.Tests.", "Content.CMU.Tests."))],
                                      latest_failures["unit"])
     data = dict(schema=SCHEMA, source_sha=source_sha, source_tree=tree,
                 head_sha=os.environ.get("CI_HEAD_SHA", source_sha), run_id=os.environ.get("GITHUB_RUN_ID", "local"),
-                shards=shards, lanes=lanes, unit_priority=unit_priority, selected=dict(selected),
+                shards=shards, unit_priority=unit_priority, selected=dict(selected),
                 trusted=histories.get("trusted", {}), notes=notes)
     save_json(state / "plan.json", data)
-    # GitHub names each matrix job from the entry's values in order: "Tests (04, cmu_yautja)".
-    selected["matrix"] = {"lane": [dict(name=lane["name"], label=lane["shards"][0]) for lane in lanes]}
+    # Rotate the slot order so small runs do not all queue behind the first lane.
+    start_slot = int(os.environ.get("GITHUB_RUN_NUMBER", "1")) - 1
+    selected["matrix"] = {"lane": [dict(name=shard["name"], slot=(start_slot + index) % MAX_LANES)
+                                  for index, shard in enumerate(shards)]}
     selected["reason"] += " " + " ".join(notes)
-    write_summary("\n| Lane | Estimated minutes | Groups in execution order |\n| --- | ---: | --- |\n" +
-                  "".join(f"| {lane['name']} | {lane['seconds'] / 60:.1f} | {', '.join(lane['shards'])} |\n" for lane in lanes))
+    write_summary("\n| Gameplay group | Estimated minutes |\n| --- | ---: |\n" +
+                  "".join(f"| {shard['name']} | {shard['seconds'] / 60:.1f} |\n" for shard in shards))
     return selected
 
 
@@ -702,7 +684,7 @@ def reusable(record, key):
             and not any(record["counters"].get(k, 0) for k in ("failed", "error", "aborted", "timeout")))
 
 
-def execute_group(settings, priority, previous, key, output, runner=run_tests, budget=None):
+def execute_group(settings, priority, previous, key, output, runner=run_tests):
     """At most two invocations: priority then remainder; failed priority stays red."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
@@ -721,8 +703,7 @@ def execute_group(settings, priority, previous, key, output, runner=run_tests, b
     selectors.append(("remaining" if priority else "full", base))
     results = []
     priority_executed = False
-    # A lane hands down what is left of its own budget. On its own, a group keeps its configured timeout.
-    remaining_budget = settings["timeout"] if budget is None else budget
+    remaining_budget = settings["timeout"]
     for phase, selection in selectors:
         if remaining_budget <= 0:
             print(f"::error::{name} / {phase}: execution budget exhausted before launch.", flush=True)
@@ -779,11 +760,6 @@ def execute_group(settings, priority, previous, key, output, runner=run_tests, b
     return status
 
 
-def lane_cut(budget, seconds):
-    """What one group may run: its recorded time plus drift or LANE_WIGGLE, whichever is later, inside the lane."""
-    return max(0, min(budget, max(seconds * LANE_DRIFT, seconds + LANE_WIGGLE)))
-
-
 def execute(args):
     state = Path(args.state).resolve()
     plan = load_json(state / "plan.json")
@@ -795,39 +771,26 @@ def execute(args):
         "bin/Content.Tests" if args.unit else "bin/Content.IntegrationTests",
         "bin/Content.Client", "bin/Content.Server",
     ])
-    budget = None
     if args.unit:
-        groups = [dict(name="unit", assembly="bin/Content.Tests/Content.Tests.dll", filter="", timeout=720)]
+        settings = dict(name="unit", assembly="bin/Content.Tests/Content.Tests.dll", filter="", timeout=720)
+        priority = plan["unit_priority"]
     else:
-        lane = next(lane for lane in plan["lanes"] if lane["name"] == args.lane)
-        groups = [dict(next(s for s in plan["shards"] if s["name"] == name),
-                       assembly="Content.IntegrationTests.dll", timeout=1800) for name in lane["shards"]]
-        # CMU14: preserve the lane's full allowance for groups following an underestimate.
-        # budget = LANE_LIMIT if any(group.get("cold") for group in groups) else lane_cut(LANE_LIMIT, lane["seconds"])
-        budget = LANE_LIMIT
-        if "CI_LANE_DEADLINE" in os.environ:
-            budget = min(budget, float(os.environ["CI_LANE_DEADLINE"]) - time.time())
-        if any(not group["filter"] for group in groups):
+        group = next(shard for shard in plan["shards"] if shard["name"] == args.lane)
+        if not group["filter"]:
             raise ValueError("An empty gameplay filter would run the entire assembly")
         os.chdir("bin/Content.IntegrationTests")
-    code = 0
-    for group in groups:
-        # Priority, ordering and estimates do not affect the complete test selection.
+        priority = group["priority"]
         settings = {k: v for k, v in group.items() if k not in ("priority", "rank", "seconds", "cold")}
-        key = fingerprint(plan, settings, environment)
-        previous = plan.get("trusted", {}).get("records", {}).get(group["name"], {})
-        previous = dict(previous, evidence_url=plan.get("trusted", {}).get("url", ""))
-        priority = plan["unit_priority"] if args.unit else group["priority"]
-        # Each group's cut comes out of what is left of the lane, so an overrun is paid by the groups after it.
-        cut = budget if budget is None or group.get("cold") else lane_cut(budget, group["seconds"])
-        started = time.monotonic()
-        result = execute_group(settings, priority, previous, key, state / "observations", budget=cut)
-        if budget is not None:
-            budget -= time.monotonic() - started
-        code |= result
-        if result in (130, 143):
-            return result
-    return code
+        settings.update(assembly="Content.IntegrationTests.dll", timeout=LANE_LIMIT)
+    key = fingerprint(plan, settings, environment)
+    trusted = plan.get("trusted", {})
+    previous = dict(trusted.get("records", {}).get(settings["name"], {}), evidence_url=trusted.get("url", ""))
+    deadline = os.environ.get("CI_LANE_DEADLINE")
+    if (not args.unit and deadline is not None and float(deadline) - time.time() < LANE_LIMIT
+            and not reusable(previous, key)):
+        print("::error::Gameplay setup overran before tests started.", flush=True)
+        return 1
+    return execute_group(settings, priority, previous, key, state / "observations")
 
 
 def collect(args):
