@@ -68,13 +68,11 @@
   - type: TimerTriggerVisuals
     primingSound:
       path: /Audio/Effects/countdown.ogg
-  # cmu edit start
   - type: Tag
     tags:
     - RMCGrenadeRiot
-    - SecBeltEquip
+    - Grenade
     - RMCGrenadeFlashBang
-  # cmu edit end
   - type: RequiresSkill
     skills:
       RMCSkillPolice: 1

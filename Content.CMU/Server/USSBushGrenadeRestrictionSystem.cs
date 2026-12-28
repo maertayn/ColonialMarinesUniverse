@@ -12,6 +12,7 @@ public sealed partial class USSBushGrenadeRestrictionSystem : EntitySystem
 {
     private static readonly ProtoId<TagPrototype> GrenadeTag = "Grenade";
     private static readonly ProtoId<TagPrototype> HandGrenadeTag = "HandGrenade";
+    private static readonly ProtoId<TagPrototype> FlashbangTag = "RMCGrenadeFlashBang";
     private const string USSBushGridName = "USSBush";
     private const string USSBushDisplayName = "USS George W. Bush";
 
@@ -31,7 +32,7 @@ public sealed partial class USSBushGrenadeRestrictionSystem : EntitySystem
         if (args.Key != null && !ent.Comp.KeysIn.Contains(args.Key))
             return;
 
-        if (args.User is not { } user || !IsGrenade(ent) || !IsOnLockedUSSBush(user))
+        if (args.User is not { } user || !IsRestrictedGrenade(ent) || !IsOnLockedUSSBush(user))
             return;
 
         args.Cancelled = true;
@@ -48,9 +49,13 @@ public sealed partial class USSBushGrenadeRestrictionSystem : EntitySystem
         }
     }
 
-    private bool IsGrenade(EntityUid uid)
+    /// <summary>
+    ///     Flashbangs are less-lethal, so military police can use them aboard before a hijack.
+    /// </summary>
+    private bool IsRestrictedGrenade(EntityUid uid)
     {
-        return _tag.HasTag(uid, GrenadeTag) || _tag.HasTag(uid, HandGrenadeTag);
+        return !_tag.HasTag(uid, FlashbangTag)
+               && (_tag.HasTag(uid, GrenadeTag) || _tag.HasTag(uid, HandGrenadeTag));
     }
 
     private bool IsOnLockedUSSBush(EntityUid user)
