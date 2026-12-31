@@ -32,6 +32,12 @@ public sealed partial class CMUExpeditionAdvancedAgentTest : GameTest
         Fresh = TestContext.CurrentContext.Test.MethodName == nameof(SixGuardsCoordinateWithoutStarvationAndMeasureSearchCost),
     };
 
+    // The think loop stops after a few milliseconds of real time, so a slow runner skipped decisions at random.
+    [SetUp]
+    public async Task UnboundedThinkBudget() =>
+        await Server.WaitPost(() => Server.ResolveDependency<Robust.Shared.Configuration.IConfigurationManager>()
+            .SetCVar(Content.Shared.CCVar.CCVars.CMUExpeditionThinkBudgetMs, 1000f));
+
     // learned tactics carry over between rounds on a recycled server, start every case from the baseline
     [SetUp]
     public async Task ResetExpeditionLearning() =>

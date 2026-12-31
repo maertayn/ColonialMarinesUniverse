@@ -212,8 +212,16 @@ public sealed partial class CMUExpeditionAgentSystem
     {
         if (agent.CoveringFor is { } mover && now < agent.CoveringUntil &&
             TryComp<CMUExpeditionAgentComponent>(mover, out var buddy) && buddy.CoveringShooter == uid &&
-            LocalSquadMember(uid, agent, mover, buddy) && CoveringFireReady(uid, agent, out _))
-            return true;
+            LocalSquadMember(uid, agent, mover, buddy))
+        {
+            if (CoveringFireReady(uid, agent, out _))
+                return true;
+            // Not ready this instant (between bursts, switching weapon, a flicker of sight). Keep the
+            // assignment so the mover's own short-lapse tolerance in ManeuverSupported can apply;
+            // erasing it here aborted the move on the mover's next think. The lease still expires
+            // within a second unless the mover renews it, and the mover gives up after 1.5 s.
+            return now < agent.MedicalCoverUntil && CoveringFireReady(uid, agent, out _);
+        }
         agent.CoveringFor = null;
         agent.CoveringUntil = TimeSpan.Zero;
         return now < agent.MedicalCoverUntil && CoveringFireReady(uid, agent, out _);
