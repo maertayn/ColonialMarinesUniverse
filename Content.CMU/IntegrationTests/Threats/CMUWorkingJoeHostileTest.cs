@@ -429,6 +429,9 @@ public sealed class CMUWorkingJoeHostileTest
             joe = entMan.SpawnEntity("CMUMobWorkingJoeHostile", map.GridCoords.Offset(new Vector2(-4.5f, 0.5f)));
             var human = entMan.SpawnEntity("CMMobHuman", map.GridCoords.Offset(new Vector2(4.5f, 0.5f)));
             entMan.System<SharedTransformSystem>().AnchorEntity(human);
+            // Nine tiles is the edge of an idle Joe's sight; start the chase so it doesn't depend on a random wander.
+            entMan.System<NpcFactionSystem>().AggroEntity(joe, human);
+            entMan.GetComponent<HTNComponent>(joe).Blackboard.SetValue("Target", human);
 
             var steering = entMan.System<NPCSteeringSystem>();
             Assert.That(steering.FindPryingTool(joe), Is.Not.Null, "hostile Joe should carry a crowbar");
@@ -1167,7 +1170,12 @@ public sealed class CMUWorkingJoeHostileTest
 
             joe = entMan.SpawnEntity("CMUMobWorkingJoeHostile", map.GridCoords.Offset(new Vector2(-4.5f, 0.5f)));
             if (chasing)
-                entMan.SpawnEntity("CMMobHuman", map.GridCoords.Offset(new Vector2(3.5f, 0.5f)));
+            {
+                // Start the chase directly: an idle Joe can wander out of sight of the human before its first scan.
+                var human = entMan.SpawnEntity("CMMobHuman", map.GridCoords.Offset(new Vector2(3.5f, 0.5f)));
+                entMan.System<NpcFactionSystem>().AggroEntity(joe, human);
+                entMan.GetComponent<HTNComponent>(joe).Blackboard.SetValue("Target", human);
+            }
         });
 
         var crossed = false;

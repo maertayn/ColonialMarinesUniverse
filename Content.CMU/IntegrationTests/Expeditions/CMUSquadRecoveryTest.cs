@@ -16,6 +16,12 @@ public sealed class CMUSquadRecoveryTest : GameTest
     private CMUExpeditionAgentComponent Agent(int i) => SEntMan.GetComponent<CMUExpeditionAgentComponent>(_squad[i]);
     private EntityCoordinates Position(int i) => SEntMan.GetComponent<TransformComponent>(_squad[i]).Coordinates;
 
+    // The think loop stops after a few milliseconds of real time, so a slow runner skipped decisions at random.
+    [SetUp]
+    public async Task UnboundedThinkBudget() =>
+        await Server.WaitPost(() => Server.ResolveDependency<Robust.Shared.Configuration.IConfigurationManager>()
+            .SetCVar(Content.Shared.CCVar.CCVars.CMUExpeditionThinkBudgetMs, 1000f));
+
     private async Task Deploy()
     {
         var map = await Pair.CreateTestMap();
