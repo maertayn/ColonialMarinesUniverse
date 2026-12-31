@@ -123,10 +123,11 @@
     belt: CMUBeltHolsterPistolLasalleB92FS
     suitstorage: CMU14WeaponSMGMP5SD
     id: CMUIDCardLasalleLiaison
+  inhand:
+  - AU14PouchToolsFilledComtech
   storage:
     back:
     - AU14GrenadeNeuroRMC
-    - AU14PouchToolsFilledComtech
     head:
     - RMCAttachmentRailFlashlight
     - CMUFieldOxygenTankHAZOPSFilled
@@ -154,10 +155,11 @@
     belt: CMUBeltHolsterPistolLasalleB92FS
     suitstorage: CMU14WeaponSMGMP5SD
     id: CMUIDCardLasalleLiaison
+  inhand:
+  - AU14PouchToolsFilledComtech
   storage:
     back:
     - AU14GrenadeNeuroRMC
-    - AU14PouchToolsFilledComtech
     head:
     - RMCAttachmentRailFlashlight
     - CMUFieldOxygenTankHAZOPSFilled
