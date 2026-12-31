@@ -59,7 +59,9 @@ public sealed class CMUTeamIconTest : GameTest
             var tree = Server.System<IntelSystem>().EnsureTechTree("clf").Comp.Tree;
             tree.Tier = 1;
             tree.Points = 100;
-            var index = tree.Options[1].FindIndex(option => option.Name == "cmu-tech-clf-reinforcements");
+            // The displayed reinforcement name can change without changing the permission check.
+            var index = tree.Options[1].FindIndex(option =>
+                option.Events.Exists(ev => ev is TechPartySpawnEvent { ThirdPartyId: "CLFVanguardSquad" }));
             Assert.That(index, Is.GreaterThanOrEqualTo(0));
             var initialPoints = tree.Points;
             var original = tree.Options[1][index];
