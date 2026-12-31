@@ -5,6 +5,7 @@
   },
   {
     "name": "systems_proto_lint",
+    "min_parts": 2,
     "filter": "(FullyQualifiedName~RMC14. & FullyQualifiedName!~RMC14.PlanetMapLoadTests.) | FullyQualifiedName~Content.IntegrationTests.Tests.Guidebook. | FullyQualifiedName~Content.IntegrationTests.Tests.Linter. | FullyQualifiedName~Content.IntegrationTests.Tests.Preferences. | FullyQualifiedName~Content.IntegrationTests.Tests.PrototypeTests. | FullyQualifiedName~Content.IntegrationTests.Tests.Serialization. | FullyQualifiedName~Content.IntegrationTests.Tests.Audio. | FullyQualifiedName~Content.IntegrationTests.Tests.NameIdentifier. | FullyQualifiedName~Content.IntegrationTests.Tests.Research. | FullyQualifiedName~CMU14.ColonyEconomy. | FullyQualifiedName~CMU14.Fire. | FullyQualifiedName~CMU14.ForceOnForce. | FullyQualifiedName~CMU14.Threats. | FullyQualifiedName~CMU14.DroneOperator. | FullyQualifiedName~CMU14.Evacuation. | FullyQualifiedName~CMU14.Weapons. | FullyQualifiedName~CMU14.TacticalMap. | FullyQualifiedName~CMU14.Traits. | FullyQualifiedName~CMU14.Trigger. | FullyQualifiedName~CMU14.Minds. | FullyQualifiedName~CMU14.Construction. | FullyQualifiedName~CMU14.Light.",
     "merged_from": ["rmc_proto_lint", "cmu_systems"]
   },
