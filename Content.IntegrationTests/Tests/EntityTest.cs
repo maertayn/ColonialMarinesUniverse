@@ -7,6 +7,7 @@ using Content.IntegrationTests.Fixtures.Attributes;
 using Content.Server.CMU14.WorldMarket; // CMU14: initialize round-owned state before measuring entity leaks.
 using Content.Shared.CMU14.DroneOperator;
 using Content.Shared.CMU14.IntelligenceSection; // CMU14: verify the paired key that intentionally survives its case.
+using Content.Shared._RMC14.Mobs.Animals; // CMU14: an animal spawner leaves its animal behind.
 using Robust.Shared;
 using Robust.Shared.Audio.Components;
 using Robust.Shared.Configuration;
@@ -371,6 +372,7 @@ namespace Content.IntegrationTests.Tests
                     EntityUid uid = default;
                     EntProtoId? ruinedCore = null;
                     EntityUid? briefcaseKey = null; // CMU14: a briefcase deliberately spawns a separate key.
+                    EntProtoId? spawnedAnimal = null; // CMU14: an animal spawner deliberately leaves its animal behind.
                     await server.WaitPost(() =>
                     {
                         uid = server.EntMan.SpawnEntity(protoId, coords);
@@ -379,6 +381,9 @@ namespace Content.IntegrationTests.Tests
                         // CMU14: Track only this briefcase's paired key, leaving other spawned entities subject to leak checks.
                         if (server.EntMan.TryGetComponent<CMUCuffedBriefcaseComponent>(uid, out var briefcase))
                             briefcaseKey = briefcase.Key;
+                        // CMU14: Track only the animal this spawner places.
+                        if (server.EntMan.TryGetComponent<RMCAnimalSpawnerComponent>(uid, out var animalSpawner))
+                            spawnedAnimal = animalSpawner.Prototype;
                     });
                     await pair.RunTicksSync(3);
 
@@ -414,6 +419,9 @@ namespace Content.IntegrationTests.Tests
                         await pair.RunTicksSync(3);
                         Assert.That(server.EntMan.EntityExists(key), Is.False);
                     }
+                    // CMU14: the animal outlives its spawner, so remove it before counting.
+                    if (spawnedAnimal is { } animalPrototype)
+                        await DeleteSpawnedAnimal(pair, animalPrototype, serverEntities);
                     // CMU14 End
                     await CleanupTransientEntities(pair, serverEntities);
 
@@ -426,6 +434,21 @@ namespace Content.IntegrationTests.Tests
                         BuildDiffString(clientEntities, Entities(client.EntMan), client.EntMan));
                 }
             });
+        }
+
+        // CMU14: the animal only spawns some of the time, so having none is fine. Anything else left over still fails the count.
+        private static async Task DeleteSpawnedAnimal(Pair.TestPair pair, EntProtoId prototype, HashSet<EntityUid> serverBaseline)
+        {
+            await pair.Server.WaitAssertion(() =>
+            {
+                var entities = pair.Server.EntMan;
+                var animals = entities.GetEntities().Where(uid => !serverBaseline.Contains(uid) &&
+                    entities.GetComponent<MetaDataComponent>(uid).EntityPrototype?.ID == prototype.Id).ToArray();
+                Assert.That(animals, Has.Length.LessThanOrEqualTo(1), "a spawner must place at most one animal on map init");
+                foreach (var animal in animals)
+                    entities.DeleteEntity(animal);
+            });
+            await pair.RunTicksSync(3);
         }
 
         private static async Task DeleteExpectedDroneCore(

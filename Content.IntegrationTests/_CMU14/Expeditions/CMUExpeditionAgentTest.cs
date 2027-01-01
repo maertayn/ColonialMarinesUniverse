@@ -57,6 +57,12 @@ public sealed class CMUExpeditionAgentTest : GameTest
     // fixed seed, these assert emergent fights and a fresh seed per pair made a different one miss each run
     public override PoolSettings PoolSettings => new() { Dirty = true, ServerSeed = 1414 };
 
+    // The think loop stops after a few milliseconds of real time, so a slow runner skipped decisions at random.
+    [SetUp]
+    public async Task UnboundedThinkBudget() =>
+        await Server.WaitPost(() => Server.ResolveDependency<Robust.Shared.Configuration.IConfigurationManager>()
+            .SetCVar(Content.Shared.CCVar.CCVars.CMUExpeditionThinkBudgetMs, 1000f));
+
     // learned tactics carry over between rounds on a recycled server, start every case from the baseline
     [SetUp]
     public async Task ResetExpeditionLearning() =>
@@ -358,7 +364,8 @@ public sealed class CMUExpeditionAgentTest : GameTest
             agent.MoveUntil = SGameTiming.CurTime - TimeSpan.FromSeconds(1);
             agent.FailedPosition = null;
             agent.LastMoveFailed = false;
-            agent.NextThink = SGameTiming.CurTime;
+            // The oldest deadline is always served first, whichever other guard is also due.
+            agent.NextThink = TimeSpan.Zero;
             agents.Update(0);
             Assert.That(agent.FailedPosition, Is.EqualTo(failed),
                 $"Timed-out actions must inform the next position search: {agent.State}, {agent.DecisionOwner}/{agent.DecisionReason}.");
