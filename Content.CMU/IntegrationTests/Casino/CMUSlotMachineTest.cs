@@ -79,9 +79,10 @@ public sealed class CMUSlotMachineTest : InteractionTest
     [Test]
     public async Task DirectSpinSettlesForThePlayerAtTheConfiguredRate()
     {
-        const int prizePool = 10000;
         var uid = ToServer(await Spawn("CMUSlotMachinePrivate", TargetCoords));
         var other = ToServer(await Spawn("CMUSlotMachinePrivate", PlayerCoords));
+        const int jackpot = 100;
+        const int prizePool = 10000;
         await Server.WaitAssertion(() =>
         {
             var machine = SEntMan.GetComponent<CMUSlotMachineComponent>(uid);
@@ -102,7 +103,7 @@ public sealed class CMUSlotMachineTest : InteractionTest
             foreach (var symbol in machine.Symbols)
                 symbol.Weight = 0;
             machine.Symbols[machine.JackpotSymbol].Weight = 1;
-            machine.Jackpot = 100;
+            machine.Jackpot = jackpot;
             machine.PrizePool = prizePool;
             machine.Balance = machine.SpinPrice;
             var pull = new ActivateInWorldEvent(SPlayer, uid, true);
@@ -140,8 +141,7 @@ public sealed class CMUSlotMachineTest : InteractionTest
             var player = machine.Players.Values.Single();
             var result = CMUSlotMachineScoring.Evaluate(machine.Grid, machine);
             Assert.That(result.Jackpot, Is.True);
-            // The jackpot takes its share of the stocked prize pool, which also received the spin price.
-            var payout = result.Payout + (100 + prizePool + machine.SpinPrice) / 2;
+            var payout = result.Payout + (jackpot + prizePool + machine.SpinPrice) / 2;
             Assert.That(machine.Balance, Is.EqualTo(payout));
             Assert.That(player.Wagered, Is.EqualTo(machine.SpinPrice));
             Assert.That(player.Paid, Is.EqualTo(payout));
